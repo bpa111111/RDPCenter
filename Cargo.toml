@@ -1,6 +1,6 @@
 [package]
 name = "rdp-center"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 description = "RDP Center — Native Windows 11 IT Asset & Remote Launcher (RDP, SSH, Web Admin)"
