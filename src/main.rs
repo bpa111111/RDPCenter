@@ -7,6 +7,7 @@ mod probe;
 mod rdp;
 mod startup;
 mod tray;
+mod tray_menu;
 
 use model::{AppSettings, Asset, Protocol, ThemeMode};
 use probe::{OnlineStatus, ProbeKey};
@@ -353,6 +354,7 @@ impl Component for LauncherApp {
         let start_minimized_on_boot = settings.start_minimized || startup::has_minimized_flag();
         let load_res = model::load_or_seed(&config_path);
         tray::set_quick_assets(load_res.assets.clone());
+        tray::set_theme_mode(settings.theme);
         let asset_ids: Vec<u64> = (1..=load_res.assets.len() as u64).collect();
         let next_asset_id = (load_res.assets.len() as u64) + 1;
         let toast = load_res.notice.map(|m| {
@@ -661,6 +663,7 @@ impl Component for LauncherApp {
             }
             Msg::ToggleTheme => {
                 self.settings.theme = self.settings.theme.toggle();
+                tray::set_theme_mode(self.settings.theme);
                 match model::save_settings(&self.config_path, &self.settings) {
                     Ok(()) => self.set_toast(
                         format!("Switched to {} theme", self.settings.theme.label()),

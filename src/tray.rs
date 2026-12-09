@@ -1,11 +1,12 @@
 use crate::launcher;
-use crate::model::{Asset, Protocol};
+use crate::model::{Asset, Protocol, ThemeMode};
 use crate::startup::{reg_query_dword, to_wide};
+use crate::tray_menu::{self, MenuAction, MenuEntry};
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, Ordering};
 
-fn quick_remote_order(assets: &[Asset]) -> Vec<Asset> {
+pub(crate) fn quick_remote_order(assets: &[Asset]) -> Vec<Asset> {
     let mut ordered = Vec::with_capacity(assets.len());
     for proto in Protocol::ALL {
         ordered.extend(assets.iter().filter(|a| a.protocol == proto).cloned());
@@ -13,7 +14,7 @@ fn quick_remote_order(assets: &[Asset]) -> Vec<Asset> {
     ordered
 }
 
-fn truncate_chars(s: &str, max_chars: usize) -> String {
+pub(crate) fn truncate_chars(s: &str, max_chars: usize) -> String {
     let clean = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if clean.chars().count() > max_chars {
         let prefix: String = clean.chars().take(max_chars.saturating_sub(1)).collect();
@@ -23,19 +24,8 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     }
 }
 
-fn escape_win32_menu(s: &str) -> String {
-    s.replace('&', "&&")
-}
-
-fn format_tray_item_label(asset: &Asset) -> String {
-    let name = escape_win32_menu(&truncate_chars(&asset.name, 36));
-    let addr = escape_win32_menu(&truncate_chars(&asset.display_address(), 32));
-    format!("[{}] {}\t{}", asset.protocol.label(), name, addr)
-}
-
 type Hwnd = *mut core::ffi::c_void;
 type Hicon = *mut core::ffi::c_void;
-type Hmenu = *mut core::ffi::c_void;
 type Hinstance = *mut core::ffi::c_void;
 
 const WM_DESTROY: u32 = 0x0002;
@@ -43,7 +33,6 @@ const WM_SIZE: u32 = 0x0005;
 const WM_CLOSE: u32 = 0x0010;
 const WM_SETTINGCHANGE: u32 = 0x001A;
 const WM_SETICON: u32 = 0x0080;
-const WM_NULL: u32 = 0x0000;
 const WM_CONTEXTMENU: u32 = 0x007B;
 const WM_SYSCOMMAND: u32 = 0x0112;
 const WM_LBUTTONUP: u32 = 0x0202;
@@ -83,41 +72,23 @@ const ICON_RES_APP: usize = 1;
 const ICON_RES_TRAY_DARK: usize = 2;
 const ICON_RES_TRAY_LIGHT: usize = 3;
 
-const MF_STRING: u32 = 0x0000_0000;
-const MF_GRAYED: u32 = 0x0000_0001;
-const MF_SEPARATOR: u32 = 0x0000_0800;
-const TPM_RIGHTBUTTON: u32 = 0x0002;
-const TPM_NONOTIFY: u32 = 0x0080;
-const TPM_RETURNCMD: u32 = 0x0100;
-
-const CMD_OPEN: u32 = 1001;
-const CMD_HIDE: u32 = 1002;
-const CMD_EXIT: u32 = 1003;
-const CMD_ASSET_BASE: u32 = 2000;
-const MAX_QUICK_ITEMS: usize = 20;
-
 const SUBCLASS_ID: usize = 0x4954_524C;
 const TRAY_ICON_ID: u32 = 1;
+const MAX_QUICK_ITEMS: usize = 15;
 
 static CLOSE_TO_TRAY: AtomicBool = AtomicBool::new(true);
 static MINIMIZE_TO_TRAY: AtomicBool = AtomicBool::new(true);
 static ALLOW_EXIT: AtomicBool = AtomicBool::new(false);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 static TRAY_ADDED: AtomicBool = AtomicBool::new(false);
-static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 static TRAY_ICON: AtomicIsize = AtomicIsize::new(0);
 static WIN_ICON_SMALL: AtomicIsize = AtomicIsize::new(0);
 static WIN_ICON_BIG: AtomicIsize = AtomicIsize::new(0);
 static TRAY_THEME_STATE: AtomicU8 = AtomicU8::new(0);
+static THEME_MODE: AtomicU8 = AtomicU8::new(0);
 static WM_TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 static QUICK_ASSETS: Mutex<Vec<Asset>> = Mutex::new(Vec::new());
-
-    #[repr(C)]
-struct Point {
-    x: i32,
-    y: i32,
-}
 
 #[repr(C)]
 struct Guid {
@@ -187,24 +158,6 @@ unsafe extern "system" {
     fn SetForegroundWindow(hwnd: Hwnd) -> i32;
     fn PostMessageW(hwnd: Hwnd, msg: u32, w_param: usize, l_param: isize) -> i32;
     fn SendMessageW(hwnd: Hwnd, msg: u32, w_param: usize, l_param: isize) -> isize;
-    fn CreatePopupMenu() -> Hmenu;
-    fn AppendMenuW(
-        h_menu: Hmenu,
-        u_flags: u32,
-        u_id_new_item: usize,
-        lp_new_item: *const u16,
-    ) -> i32;
-    fn SetMenuDefaultItem(h_menu: Hmenu, u_item: u32, f_by_pos: u32) -> i32;
-    fn TrackPopupMenuEx(
-        h_menu: Hmenu,
-        u_flags: u32,
-        x: i32,
-        y: i32,
-        hwnd: Hwnd,
-        lptpm: *const core::ffi::c_void,
-    ) -> i32;
-    fn DestroyMenu(h_menu: Hmenu) -> i32;
-    fn GetCursorPos(lp_point: *mut Point) -> i32;
 }
 
 #[link(name = "shell32")]
@@ -477,104 +430,104 @@ fn show_tray_error(hwnd: Hwnd, message: &str) {
     }
 }
 
-struct MenuGuard;
-impl Drop for MenuGuard {
-    fn drop(&mut self) {
-        MENU_OPEN.store(false, Ordering::Release);
+fn is_menu_dark() -> bool {
+    match THEME_MODE.load(Ordering::Acquire) {
+        1 => false,
+        2 => true,
+        _ => reg_query_dword(
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            "AppsUseLightTheme",
+        )
+        .map(|v| v == 0)
+        .unwrap_or_else(|| !is_taskbar_light()),
     }
 }
 
 fn show_context_menu(hwnd: Hwnd) {
-    if MENU_OPEN
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return;
-    }
-    let _guard = MenuGuard;
-
     let snapshot = QUICK_ASSETS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     let ordered = quick_remote_order(&snapshot);
 
-    unsafe {
-        let menu = CreatePopupMenu();
-        if menu.is_null() {
-            return;
+    let mut entries = Vec::new();
+    entries.push(MenuEntry::Item {
+        label: "Open RDP Center".into(),
+        sublabel: None,
+        badge: None,
+        action: Some(MenuAction::OpenWindow),
+        disabled: false,
+    });
+    if unsafe { IsWindowVisible(hwnd) != 0 } {
+        entries.push(MenuEntry::Item {
+            label: "Hide to Tray".into(),
+            sublabel: None,
+            badge: None,
+            action: Some(MenuAction::HideToTray),
+            disabled: false,
+        });
+    }
+
+    entries.push(MenuEntry::Separator);
+    entries.push(MenuEntry::Header("Quick Remote".into()));
+
+    if ordered.is_empty() {
+        entries.push(MenuEntry::Item {
+            label: "No saved assets".into(),
+            sublabel: None,
+            badge: None,
+            action: None,
+            disabled: true,
+        });
+    } else {
+        for asset in ordered.iter().take(MAX_QUICK_ITEMS) {
+            entries.push(MenuEntry::Item {
+                label: truncate_chars(&asset.name, 40),
+                sublabel: Some(truncate_chars(&asset.display_address(), 28)),
+                badge: Some(asset.protocol),
+                action: Some(MenuAction::LaunchAsset(asset.clone())),
+                disabled: false,
+            });
         }
-        let open_w = to_wide("Open RDP Center");
-        let hide_w = to_wide("Hide to Tray");
-        let exit_w = to_wide("Exit");
-
-        AppendMenuW(menu, MF_STRING, CMD_OPEN as usize, open_w.as_ptr());
-        SetMenuDefaultItem(menu, CMD_OPEN, 0);
-        if IsWindowVisible(hwnd) != 0 {
-            AppendMenuW(menu, MF_STRING, CMD_HIDE as usize, hide_w.as_ptr());
+        if ordered.len() > MAX_QUICK_ITEMS {
+            entries.push(MenuEntry::Item {
+                label: format!("+{} more in RDP Center", ordered.len() - MAX_QUICK_ITEMS),
+                sublabel: None,
+                badge: None,
+                action: Some(MenuAction::OpenWindow),
+                disabled: false,
+            });
         }
+    }
 
-        if !ordered.is_empty() {
-            AppendMenuW(menu, MF_SEPARATOR, 0, null());
-            let header_w = to_wide("Quick Remote");
-            AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, header_w.as_ptr());
+    entries.push(MenuEntry::Separator);
+    entries.push(MenuEntry::Item {
+        label: "Exit".into(),
+        sublabel: None,
+        badge: None,
+        action: Some(MenuAction::Exit),
+        disabled: false,
+    });
 
-            for (i, asset) in ordered.iter().take(MAX_QUICK_ITEMS).enumerate() {
-                let label_w = to_wide(&format_tray_item_label(asset));
-                AppendMenuW(
-                    menu,
-                    MF_STRING,
-                    (CMD_ASSET_BASE as usize) + i,
-                    label_w.as_ptr(),
-                );
-            }
+    tray_menu::show_popup(hwnd, entries, is_menu_dark(), on_menu_action);
+}
 
-            if ordered.len() > MAX_QUICK_ITEMS {
-                let more_w = to_wide(&format!(
-                    "… +{} more (Open RDP Center)",
-                    ordered.len() - MAX_QUICK_ITEMS
-                ));
-                AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, more_w.as_ptr());
+fn on_menu_action(hwnd: Hwnd, action: MenuAction) {
+    if MAIN_HWND.load(Ordering::Acquire) != hwnd as isize {
+        return;
+    }
+    match action {
+        MenuAction::OpenWindow => show_and_focus(hwnd),
+        MenuAction::HideToTray => {
+            unsafe { ShowWindow(hwnd, SW_HIDE) };
+        }
+        MenuAction::LaunchAsset(asset) => {
+            if let Err(err) = launcher::launch_asset(&asset) {
+                show_tray_error(hwnd, &err);
             }
         }
-
-        AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        AppendMenuW(menu, MF_STRING, CMD_EXIT as usize, exit_w.as_ptr());
-
-        let mut pt = Point { x: 0, y: 0 };
-        GetCursorPos(&mut pt);
-        SetForegroundWindow(hwnd);
-        let cmd = TrackPopupMenuEx(
-            menu,
-            TPM_RIGHTBUTTON | TPM_NONOTIFY | TPM_RETURNCMD,
-            pt.x,
-            pt.y,
-            hwnd,
-            null(),
-        );
-        DestroyMenu(menu);
-
-        if MAIN_HWND.load(Ordering::Acquire) != hwnd as isize {
-            return;
-        }
-        PostMessageW(hwnd, WM_NULL, 0, 0);
-
-        match cmd as u32 {
-            CMD_OPEN => show_and_focus(hwnd),
-            CMD_HIDE => {
-                ShowWindow(hwnd, SW_HIDE);
-            }
-            CMD_EXIT => {
-                let _ = request_exit();
-            }
-            id if id >= CMD_ASSET_BASE => {
-                if let Some(asset) = ordered.get((id - CMD_ASSET_BASE) as usize)
-                    && let Err(err) = launcher::launch_asset(asset)
-                {
-                    show_tray_error(hwnd, &err);
-                }
-            }
-            _ => {}
+        MenuAction::Exit => {
+            let _ = request_exit();
         }
     }
 }
@@ -646,6 +599,7 @@ unsafe extern "system" fn tray_subclass_proc(
             return 0;
         }
         WM_DESTROY => {
+            tray_menu::close_if_open();
             remove_tray_icon(hwnd);
             destroy_cached_icon(&TRAY_ICON);
             destroy_cached_icon(&WIN_ICON_SMALL);
@@ -711,6 +665,15 @@ pub fn set_quick_assets(assets: Vec<Asset>) {
     *QUICK_ASSETS.lock().unwrap_or_else(|e| e.into_inner()) = assets;
 }
 
+pub fn set_theme_mode(mode: ThemeMode) {
+    let val = match mode {
+        ThemeMode::System => 0,
+        ThemeMode::Light => 1,
+        ThemeMode::Dark => 2,
+    };
+    THEME_MODE.store(val, Ordering::Release);
+}
+
 pub fn is_window_visible() -> bool {
     let hwnd = MAIN_HWND.load(Ordering::Acquire) as Hwnd;
     if hwnd.is_null() {
@@ -735,6 +698,7 @@ pub fn hide_to_tray() -> bool {
 
 pub fn request_exit() -> bool {
     ALLOW_EXIT.store(true, Ordering::Release);
+    tray_menu::close_if_open();
     let hwnd = MAIN_HWND.load(Ordering::Acquire) as Hwnd;
     if hwnd.is_null() {
         return false;
@@ -785,18 +749,11 @@ mod helper_tests {
     }
 
     #[test]
-    fn format_tray_item_label_sanitizes_escapes_and_truncates() {
-        let asset = mk(
-            "R&D\tVery Long Server Name That Exceeds Thirty Six Characters",
-            Protocol::Rdp,
-            "192.168.1.10",
-            None,
-        );
-        let label = format_tray_item_label(&asset);
-        assert!(label.starts_with("[RDP] R&&D "));
-        assert!(label.contains('…'));
-        assert_eq!(label.matches('\t').count(), 1);
-        assert!(label.ends_with("\t192.168.1.10"));
+    fn truncate_chars_normalizes_whitespace_and_ellipsizes() {
+        let s = truncate_chars("R&D\tVery Long Server Name That Exceeds Thirty Six Characters", 36);
+        assert!(s.starts_with("R&D "));
+        assert!(s.contains('…'));
+        assert_eq!(s.chars().count(), 36);
     }
 
     #[test]
