@@ -6,9 +6,9 @@ All notable changes to **RDP Center** will be documented in this file.
 
 ### Added
 - **Windows 11 Fluent / WinUI 3 Tray Popup Menu** (`src/tray_menu.rs`):
-  - Custom floating popup window with DWM rounded corners (`DWMWCP_ROUND`), border styling, native drop shadow, and subtle layered translucency (with 1px border fallback on Windows 10).
+  - Native Windows 11 Desktop Acrylic backdrop (`DWMWA_SYSTEMBACKDROP_TYPE` = `DWMSBT_TRANSIENTWINDOW`) with calibrated Quick Settings-level milky tint overlay, DWM rounded corners (`DWMWCP_ROUND`), native drop shadow, and Windows 10 `SetWindowCompositionAttribute` fallback.
   - Light / Dark / System theme synchronization synced with app settings and Windows personalization.
-  - Per-window DPI scaling (`GetDpiForWindow`) and double-buffered ClearType `Segoe UI` rendering with rounded hover and pressed pills.
+  - Crisp `Segoe UI Variable Text` (Windows 11, fallback `Segoe UI`) with polarity-matched ClearType subpixel rendering (`CLEARTYPE_QUALITY`), per-window DPI scaling (`GetDpiForWindow`), and anti-aliased premultiplied BGRA rounded hover/pressed pills.
   - Protocol badges (`RDP`, `SSH`, `WEB`) paired with right-aligned host/IP addresses.
   - Quick Remote launcher list (up to 15 items, dynamically trimmed to fit the monitor work area height, with a `+N more in RDP Center` shortcut).
   - Keyboard navigation (`Up`, `Down`, `Enter`, `Space`, `Esc`) and click-outside dismissal (`WA_INACTIVE`).

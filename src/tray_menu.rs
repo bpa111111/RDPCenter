@@ -1,9 +1,9 @@
 use crate::model::{Asset, Protocol};
 use crate::startup::to_wide;
-use core::ffi::c_void;
-use std::mem::{size_of, zeroed};
+use core::ffi::{c_char, c_void};
+use std::mem::{size_of, transmute, zeroed};
 use std::ptr::{null, null_mut};
-use std::sync::Once;
+use std::sync::{Once, OnceLock};
 use std::sync::atomic::{AtomicIsize, Ordering};
 
 pub type Hwnd = *mut c_void;
@@ -44,71 +44,82 @@ struct RowLayout {
     interactive: bool,
 }
 
-#[derive(Clone, Copy)]
-struct Palette {
-    bg: u32,
-    border: u32,
-    hover_bg: u32,
-    pressed_bg: u32,
-    text: u32,
-    subtext: u32,
-    header_text: u32,
-    disabled_text: u32,
-    separator: u32,
-    rdp_bg: u32,
-    rdp_fg: u32,
-    ssh_bg: u32,
-    ssh_fg: u32,
-    web_bg: u32,
-    web_fg: u32,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Rgba {
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8,
 }
 
-const fn colorref(r: u8, g: u8, b: u8) -> u32 {
-    ((b as u32) << 16) | ((g as u32) << 8) | (r as u32)
+const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Rgba {
+    Rgba { r, g, b, a }
+}
+
+#[derive(Clone, Copy)]
+struct Palette {
+    acrylic_tint: Rgba,
+    fallback_bg: Rgba,
+    fallback_border: Rgba,
+    hover_bg: Rgba,
+    pressed_bg: Rgba,
+    text: Rgba,
+    subtext: Rgba,
+    header_text: Rgba,
+    disabled_text: Rgba,
+    separator: Rgba,
+    rdp_bg: Rgba,
+    rdp_fg: Rgba,
+    ssh_bg: Rgba,
+    ssh_fg: Rgba,
+    web_bg: Rgba,
+    web_fg: Rgba,
 }
 
 impl Palette {
     const fn for_theme(dark: bool) -> Self {
         if dark {
             Self {
-                bg: colorref(44, 44, 44),
-                border: colorref(70, 70, 70),
-                hover_bg: colorref(62, 62, 62),
-                pressed_bg: colorref(54, 54, 54),
-                text: colorref(245, 245, 245),
-                subtext: colorref(176, 176, 176),
-                header_text: colorref(160, 160, 160),
-                disabled_text: colorref(120, 120, 120),
-                separator: colorref(66, 66, 66),
-                rdp_bg: colorref(30, 58, 95),
-                rdp_fg: colorref(138, 198, 255),
-                ssh_bg: colorref(26, 66, 44),
-                ssh_fg: colorref(115, 220, 155),
-                web_bg: colorref(60, 38, 86),
-                web_fg: colorref(206, 165, 255),
+                acrylic_tint: rgba(44, 44, 44, 190),
+                fallback_bg: rgba(44, 44, 44, 255),
+                fallback_border: rgba(70, 70, 70, 255),
+                hover_bg: rgba(255, 255, 255, 16),
+                pressed_bg: rgba(255, 255, 255, 10),
+                text: rgba(248, 248, 248, 255),
+                subtext: rgba(186, 186, 186, 255),
+                header_text: rgba(182, 182, 182, 255),
+                disabled_text: rgba(130, 130, 130, 215),
+                separator: rgba(255, 255, 255, 22),
+                rdp_bg: rgba(30, 58, 95, 225),
+                rdp_fg: rgba(145, 204, 255, 255),
+                ssh_bg: rgba(26, 66, 44, 225),
+                ssh_fg: rgba(120, 224, 160, 255),
+                web_bg: rgba(60, 38, 86, 225),
+                web_fg: rgba(210, 172, 255, 255),
             }
         } else {
             Self {
-                bg: colorref(249, 249, 249),
-                border: colorref(224, 224, 224),
-                hover_bg: colorref(238, 238, 238),
-                pressed_bg: colorref(229, 229, 229),
-                text: colorref(26, 26, 26),
-                subtext: colorref(102, 102, 102),
-                header_text: colorref(110, 110, 110),
-                disabled_text: colorref(155, 155, 155),
-                separator: colorref(229, 229, 229),
-                rdp_bg: colorref(224, 238, 255),
-                rdp_fg: colorref(0, 90, 158),
-                ssh_bg: colorref(225, 245, 232),
-                ssh_fg: colorref(16, 124, 65),
-                web_bg: colorref(243, 232, 255),
-                web_fg: colorref(107, 63, 160),
+                acrylic_tint: rgba(252, 252, 252, 196),
+                fallback_bg: rgba(249, 249, 249, 255),
+                fallback_border: rgba(220, 220, 220, 255),
+                hover_bg: rgba(0, 0, 0, 12),
+                pressed_bg: rgba(0, 0, 0, 22),
+                text: rgba(24, 24, 24, 255),
+                subtext: rgba(96, 96, 96, 255),
+                header_text: rgba(90, 90, 90, 255),
+                disabled_text: rgba(140, 140, 140, 215),
+                separator: rgba(0, 0, 0, 18),
+                rdp_bg: rgba(214, 232, 255, 230),
+                rdp_fg: rgba(0, 86, 154, 255),
+                ssh_bg: rgba(216, 242, 224, 230),
+                ssh_fg: rgba(14, 118, 60, 255),
+                web_bg: rgba(238, 224, 255, 230),
+                web_fg: rgba(102, 56, 155, 255),
             }
         }
     }
 
-    const fn badge_colors(self, proto: Protocol) -> (u32, u32) {
+    const fn badge_colors(self, proto: Protocol) -> (Rgba, Rgba) {
         match proto {
             Protocol::Rdp => (self.rdp_bg, self.rdp_fg),
             Protocol::Ssh => (self.ssh_bg, self.ssh_fg),
@@ -129,20 +140,26 @@ struct PopupState {
     pressed_idx: Option<usize>,
     tracking_mouse: bool,
     dwm_rounded: bool,
+    acrylic_active: bool,
     closing: bool,
     on_action: fn(Hwnd, MenuAction),
 }
 
 const WS_POPUP: u32 = 0x8000_0000;
+const WS_THICKFRAME: u32 = 0x0004_0000;
 const WS_CLIPCHILDREN: u32 = 0x0200_0000;
 const WS_EX_TOPMOST: u32 = 0x0000_0008;
 const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
-const WS_EX_LAYERED: u32 = 0x0008_0000;
-const LWA_ALPHA: u32 = 0x0000_0002;
 
 const CS_HREDRAW: u32 = 0x0002;
 const CS_VREDRAW: u32 = 0x0001;
 const SW_SHOWNORMAL: i32 = 1;
+
+const SWP_NOSIZE: u32 = 0x0001;
+const SWP_NOMOVE: u32 = 0x0002;
+const SWP_NOZORDER: u32 = 0x0004;
+const SWP_NOACTIVATE: u32 = 0x0010;
+const SWP_FRAMECHANGED: u32 = 0x0020;
 
 const WM_DESTROY: u32 = 0x0002;
 const WM_ACTIVATE: u32 = 0x0006;
@@ -150,6 +167,8 @@ const WM_PAINT: u32 = 0x000F;
 const WM_CLOSE: u32 = 0x0010;
 const WM_ERASEBKGND: u32 = 0x0014;
 const WM_NCDESTROY: u32 = 0x0082;
+const WM_NCCALCSIZE: u32 = 0x0083;
+const WM_NCHITTEST: u32 = 0x0084;
 const WM_KEYDOWN: u32 = 0x0100;
 const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_LBUTTONDOWN: u32 = 0x0201;
@@ -157,6 +176,7 @@ const WM_LBUTTONUP: u32 = 0x0202;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_CAPTURECHANGED: u32 = 0x0215;
 
+const HTCLIENT: isize = 1;
 const WA_INACTIVE: usize = 0;
 const VK_RETURN: usize = 0x0D;
 const VK_ESCAPE: usize = 0x1B;
@@ -170,14 +190,21 @@ const TME_LEAVE: u32 = 0x0002;
 
 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
-const DWMWA_BORDER_COLOR: u32 = 34;
+const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
 const DWMWCP_ROUND: i32 = 2;
+const DWMSBT_TRANSIENTWINDOW: i32 = 3;
+
+const WCA_ACCENT_POLICY: u32 = 19;
+const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
 
 const TRANSPARENT_BK: i32 = 1;
-const NULL_PEN: i32 = 5;
+const BLACK_BRUSH: i32 = 4;
 const CLEARTYPE_QUALITY: u32 = 5;
 const DEFAULT_CHARSET: u32 = 1;
 const FF_SWISS: u32 = 0x20;
+const BI_RGB: u32 = 0;
+const DIB_RGB_COLORS: u32 = 0;
+const SRCCOPY: u32 = 0x00CC_0020;
 
 const DT_LEFT: u32 = 0x0000;
 const DT_CENTER: u32 = 0x0001;
@@ -247,6 +274,50 @@ struct TrackMouseEvent {
 }
 
 #[repr(C)]
+struct Margins {
+    cx_left_width: i32,
+    cx_right_width: i32,
+    cy_top_height: i32,
+    cy_bottom_height: i32,
+}
+
+#[repr(C)]
+struct AccentPolicy {
+    accent_state: u32,
+    accent_flags: u32,
+    gradient_color: u32,
+    animation_id: u32,
+}
+
+#[repr(C)]
+struct WindowCompositionAttribData {
+    attrib: u32,
+    pv_data: *mut c_void,
+    cb_data: usize,
+}
+
+#[repr(C)]
+struct BitmapInfoHeader {
+    bi_size: u32,
+    bi_width: i32,
+    bi_height: i32,
+    bi_planes: u16,
+    bi_bit_count: u16,
+    bi_compression: u32,
+    bi_size_image: u32,
+    bi_x_pels_per_meter: i32,
+    bi_y_pels_per_meter: i32,
+    bi_clr_used: u32,
+    bi_clr_important: u32,
+}
+
+#[repr(C)]
+struct BitmapInfo {
+    bmi_header: BitmapInfoHeader,
+    bmi_colors: [u32; 1],
+}
+
+#[repr(C)]
 struct WndClassExW {
     cb_size: u32,
     style: u32,
@@ -282,6 +353,15 @@ unsafe extern "system" {
     fn DestroyWindow(hwnd: Hwnd) -> i32;
     fn IsWindow(hwnd: Hwnd) -> i32;
     fn ShowWindow(hwnd: Hwnd, n_cmd_show: i32) -> i32;
+    fn SetWindowPos(
+        hwnd: Hwnd,
+        hwnd_insert_after: Hwnd,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        u_flags: u32,
+    ) -> i32;
     fn SetForegroundWindow(hwnd: Hwnd) -> i32;
     fn DefWindowProcW(hwnd: Hwnd, msg: u32, w_param: usize, l_param: isize) -> isize;
     fn GetWindowLongPtrW(hwnd: Hwnd, n_index: i32) -> isize;
@@ -289,7 +369,6 @@ unsafe extern "system" {
     fn InvalidateRect(hwnd: Hwnd, lp_rect: *const Rect, b_erase: i32) -> i32;
     fn BeginPaint(hwnd: Hwnd, lp_paint: *mut PaintStruct) -> Hdc;
     fn EndPaint(hwnd: Hwnd, lp_paint: *const PaintStruct) -> i32;
-    fn SetLayeredWindowAttributes(hwnd: Hwnd, cr_key: u32, b_alpha: u8, dw_flags: u32) -> i32;
     fn TrackMouseEvent(lp_event_track: *mut TrackMouseEvent) -> i32;
     fn SetCapture(hwnd: Hwnd) -> Hwnd;
     fn ReleaseCapture() -> i32;
@@ -305,27 +384,24 @@ unsafe extern "system" {
         lprc: *mut Rect,
         format: u32,
     ) -> i32;
-    fn FillRect(hdc: Hdc, lprc: *const Rect, hbr: Hbrush) -> i32;
 }
 
 #[link(name = "gdi32")]
 unsafe extern "system" {
     fn CreateCompatibleDC(hdc: Hdc) -> Hdc;
     fn DeleteDC(hdc: Hdc) -> i32;
-    fn CreateCompatibleBitmap(hdc: Hdc, cx: i32, cy: i32) -> Hbitmap;
+    fn CreateDIBSection(
+        hdc: Hdc,
+        pbmi: *const BitmapInfo,
+        usage: u32,
+        ppv_bits: *mut *mut c_void,
+        h_section: *mut c_void,
+        offset: u32,
+    ) -> Hbitmap;
     fn SelectObject(hdc: Hdc, h: Hgdiobj) -> Hgdiobj;
     fn DeleteObject(ho: Hgdiobj) -> i32;
-    fn CreateSolidBrush(color: u32) -> Hbrush;
     fn GetStockObject(i: i32) -> Hgdiobj;
-    fn RoundRect(
-        hdc: Hdc,
-        left: i32,
-        top: i32,
-        right: i32,
-        bottom: i32,
-        width: i32,
-        height: i32,
-    ) -> i32;
+    fn GdiFlush() -> i32;
     fn BitBlt(
         hdc: Hdc,
         x: i32,
@@ -356,6 +432,7 @@ unsafe extern "system" {
         psz_face_name: *const u16,
     ) -> Hfont;
     fn GetTextExtentPoint32W(hdc: Hdc, lp_string: *const u16, c: i32, psizl: *mut Size) -> i32;
+    fn GetTextFaceW(hdc: Hdc, c: i32, lp_name: *mut u16) -> i32;
 }
 
 #[link(name = "dwmapi")]
@@ -366,21 +443,228 @@ unsafe extern "system" {
         pv_attribute: *const c_void,
         cb_attribute: u32,
     ) -> i32;
+    fn DwmExtendFrameIntoClientArea(hwnd: Hwnd, p_mar_inset: *const Margins) -> i32;
 }
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetModuleHandleW(lp_module_name: *const u16) -> Hinstance;
+    fn GetProcAddress(h_module: Hinstance, lp_proc_name: *const c_char) -> *const c_void;
 }
-
-const SRCCOPY: u32 = 0x00CC_0020;
 
 fn scale_px(logical: i32, scale: f32) -> i32 {
     ((logical as f32) * scale).round().max(1.0) as i32
 }
 
+fn blend_premul_bgra(dst: u32, src: Rgba) -> u32 {
+    if src.a == 0 {
+        return dst;
+    }
+    if src.a == 255 {
+        return (255u32 << 24)
+            | ((src.r as u32) << 16)
+            | ((src.g as u32) << 8)
+            | (src.b as u32);
+    }
+
+    let sa = src.a as u32;
+    let inv = 255 - sa;
+    let db = dst & 0xFF;
+    let dg = (dst >> 8) & 0xFF;
+    let dr = (dst >> 16) & 0xFF;
+    let da = (dst >> 24) & 0xFF;
+
+    let sr = (src.r as u32 * sa + 127) / 255;
+    let sg = (src.g as u32 * sa + 127) / 255;
+    let sb = (src.b as u32 * sa + 127) / 255;
+
+    let out_r = (sr + (dr * inv + 127) / 255).min(255);
+    let out_g = (sg + (dg * inv + 127) / 255).min(255);
+    let out_b = (sb + (db * inv + 127) / 255).min(255);
+    let out_a = (sa + (da * inv + 127) / 255).min(255);
+
+    (out_a << 24) | (out_r << 16) | (out_g << 8) | out_b
+}
+
+fn blend_cleartype_bgra(dst: u32, color: Rgba, cov_r: u32, cov_g: u32, cov_b: u32) -> u32 {
+    if color.a == 0 || (cov_r == 0 && cov_g == 0 && cov_b == 0) {
+        return dst;
+    }
+
+    let db = dst & 0xFF;
+    let dg = (dst >> 8) & 0xFF;
+    let dr = (dst >> 16) & 0xFF;
+    let da = (dst >> 24) & 0xFF;
+
+    let ar = (color.a as u32 * cov_r.min(255) + 127) / 255;
+    let ag = (color.a as u32 * cov_g.min(255) + 127) / 255;
+    let ab = (color.a as u32 * cov_b.min(255) + 127) / 255;
+
+    let sr = (color.r as u32 * ar + 127) / 255;
+    let sg = (color.g as u32 * ag + 127) / 255;
+    let sb = (color.b as u32 * ab + 127) / 255;
+
+    let out_r = (sr + (dr * (255 - ar) + 127) / 255).min(255);
+    let out_g = (sg + (dg * (255 - ag) + 127) / 255).min(255);
+    let out_b = (sb + (db * (255 - ab) + 127) / 255).min(255);
+
+    let a_blend = (ar + ag + ab + 1) / 3;
+    let out_a = (a_blend + (da * (255 - a_blend) + 127) / 255)
+        .max(out_r)
+        .max(out_g)
+        .max(out_b)
+        .min(255);
+
+    (out_a << 24) | (out_r << 16) | (out_g << 8) | out_b
+}
+
+fn fill_rect_blend(pixels: &mut [u32], width: i32, height: i32, rect: Rect, color: Rgba) {
+    if width <= 0 || height <= 0 || color.a == 0 {
+        return;
+    }
+    let x0 = rect.left.clamp(0, width);
+    let y0 = rect.top.clamp(0, height);
+    let x1 = rect.right.clamp(0, width);
+    let y1 = rect.bottom.clamp(0, height);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let w = width as usize;
+    for y in y0..y1 {
+        let row = &mut pixels[(y as usize) * w + (x0 as usize)..(y as usize) * w + (x1 as usize)];
+        for px in row {
+            *px = blend_premul_bgra(*px, color);
+        }
+    }
+}
+
+fn fill_rounded_rect_aa(
+    pixels: &mut [u32],
+    width: i32,
+    height: i32,
+    rect: Rect,
+    radius: i32,
+    color: Rgba,
+) {
+    if width <= 0 || height <= 0 || color.a == 0 {
+        return;
+    }
+    let rw = (rect.right - rect.left) as f32;
+    let rh = (rect.bottom - rect.top) as f32;
+    if rw <= 0.0 || rh <= 0.0 {
+        return;
+    }
+    let x0 = rect.left.clamp(0, width);
+    let y0 = rect.top.clamp(0, height);
+    let x1 = rect.right.clamp(0, width);
+    let y1 = rect.bottom.clamp(0, height);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+
+    let r = (radius as f32).min(rw * 0.5).min(rh * 0.5).max(0.0);
+    let mid_x = (rect.left + rect.right) as f32 * 0.5;
+    let mid_y = (rect.top + rect.bottom) as f32 * 0.5;
+    let hx = rw * 0.5 - r;
+    let hy = rh * 0.5 - r;
+    let w = width as usize;
+
+    for y in y0..y1 {
+        let cy = y as f32 + 0.5;
+        let dy = (cy - mid_y).abs() - hy;
+        let row_off = (y as usize) * w;
+        for x in x0..x1 {
+            let cx = x as f32 + 0.5;
+            let dx = (cx - mid_x).abs() - hx;
+            let dist = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - r;
+            let cov = (0.5 - dist).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                let a = ((color.a as f32) * cov).round() as u8;
+                if a > 0 {
+                    pixels[row_off + (x as usize)] =
+                        blend_premul_bgra(pixels[row_off + (x as usize)], Rgba { a, ..color });
+                }
+            }
+        }
+    }
+}
+
+fn create_dib_top_down(hdc: Hdc, width: i32, height: i32) -> Option<(Hbitmap, *mut u32)> {
+    let bmi = BitmapInfo {
+        bmi_header: BitmapInfoHeader {
+            bi_size: size_of::<BitmapInfoHeader>() as u32,
+            bi_width: width,
+            bi_height: -height,
+            bi_planes: 1,
+            bi_bit_count: 32,
+            bi_compression: BI_RGB,
+            bi_size_image: 0,
+            bi_x_pels_per_meter: 0,
+            bi_y_pels_per_meter: 0,
+            bi_clr_used: 0,
+            bi_clr_important: 0,
+        },
+        bmi_colors: [0],
+    };
+    let mut bits: *mut c_void = null_mut();
+    let bmp = unsafe { CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0) };
+    if bmp.is_null() || bits.is_null() {
+        if !bmp.is_null() {
+            unsafe { DeleteObject(bmp) };
+        }
+        return None;
+    }
+    Some((bmp, bits.cast::<u32>()))
+}
+
+fn preferred_font_face() -> &'static str {
+    static FACE: OnceLock<&'static str> = OnceLock::new();
+    FACE.get_or_init(|| {
+        let candidate = "Segoe UI Variable Text";
+        let dc = unsafe { CreateCompatibleDC(null_mut()) };
+        if dc.is_null() {
+            return "Segoe UI";
+        }
+        let wide = to_wide(candidate);
+        let font = unsafe {
+            CreateFontW(
+                -14,
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                0,
+                0,
+                CLEARTYPE_QUALITY,
+                FF_SWISS,
+                wide.as_ptr(),
+            )
+        };
+        let mut matched = false;
+        if !font.is_null() {
+            unsafe {
+                let old = SelectObject(dc, font);
+                let mut buf = [0u16; 64];
+                let len = GetTextFaceW(dc, buf.len() as i32, buf.as_mut_ptr());
+                SelectObject(dc, old);
+                DeleteObject(font);
+                if len > 0 {
+                    let actual = String::from_utf16_lossy(&buf[..len as usize]);
+                    matched = actual.eq_ignore_ascii_case(candidate);
+                }
+            }
+        }
+        unsafe { DeleteDC(dc) };
+        if matched { candidate } else { "Segoe UI" }
+    })
+}
+
 fn create_segoe_font(height_px: i32, weight: i32) -> Hfont {
-    let face = to_wide("Segoe UI");
+    let face = to_wide(preferred_font_face());
     unsafe {
         CreateFontW(
             -height_px,
@@ -443,7 +727,6 @@ fn trim_entries_to_max_height(entries: &mut Vec<MenuEntry>, scale: f32, max_heig
         if total_h <= max_height {
             break;
         }
-        // Drop the last Quick Remote item first so Open / Hide / Exit always fit.
         let remove_pos = entries.iter().rposition(|e| {
             matches!(
                 e,
@@ -577,7 +860,7 @@ fn ensure_class_registered() -> *const u16 {
             h_instance: h_inst,
             h_icon: null_mut(),
             h_cursor: cursor,
-            h_br_background: null_mut(),
+            h_br_background: GetStockObject(BLACK_BRUSH),
             lpsz_menu_name: null(),
             lpsz_class_name: class_name.as_ptr(),
             h_icon_sm: null_mut(),
@@ -587,7 +870,34 @@ fn ensure_class_registered() -> *const u16 {
     class_name.as_ptr()
 }
 
-fn apply_dwm_styling(hwnd: Hwnd, palette: Palette, dark: bool) -> bool {
+fn try_legacy_acrylic(hwnd: Hwnd, dark: bool) -> bool {
+    let user32_name = to_wide("user32.dll");
+    let h_user32 = unsafe { GetModuleHandleW(user32_name.as_ptr()) };
+    if h_user32.is_null() {
+        return false;
+    }
+    let proc_ptr = unsafe { GetProcAddress(h_user32, c"SetWindowCompositionAttribute".as_ptr()) };
+    if proc_ptr.is_null() {
+        return false;
+    }
+    type SetWcaFn = unsafe extern "system" fn(Hwnd, *mut WindowCompositionAttribData) -> i32;
+    let set_wca: SetWcaFn = unsafe { transmute(proc_ptr) };
+
+    let mut policy = AccentPolicy {
+        accent_state: ACCENT_ENABLE_ACRYLICBLURBEHIND,
+        accent_flags: 2,
+        gradient_color: if dark { 0xD024_2424 } else { 0xD0F8_F8F8 },
+        animation_id: 0,
+    };
+    let mut data = WindowCompositionAttribData {
+        attrib: WCA_ACCENT_POLICY,
+        pv_data: (&raw mut policy).cast(),
+        cb_data: size_of::<AccentPolicy>(),
+    };
+    unsafe { set_wca(hwnd, &mut data) != 0 }
+}
+
+fn apply_dwm_styling(hwnd: Hwnd, dark: bool) -> (bool, bool) {
     unsafe {
         let dark_val: i32 = i32::from(dark);
         let _ = DwmSetWindowAttribute(
@@ -596,6 +906,7 @@ fn apply_dwm_styling(hwnd: Hwnd, palette: Palette, dark: bool) -> bool {
             (&raw const dark_val).cast(),
             size_of::<i32>() as u32,
         );
+
         let corner_val = DWMWCP_ROUND;
         let rounded_hr = DwmSetWindowAttribute(
             hwnd,
@@ -603,41 +914,106 @@ fn apply_dwm_styling(hwnd: Hwnd, palette: Palette, dark: bool) -> bool {
             (&raw const corner_val).cast(),
             size_of::<i32>() as u32,
         );
-        let border_color = palette.border;
-        let _ = DwmSetWindowAttribute(
+
+        let margins = Margins {
+            cx_left_width: -1,
+            cx_right_width: -1,
+            cy_top_height: -1,
+            cy_bottom_height: -1,
+        };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+
+        let backdrop = DWMSBT_TRANSIENTWINDOW;
+        let backdrop_hr = DwmSetWindowAttribute(
             hwnd,
-            DWMWA_BORDER_COLOR,
-            (&raw const border_color).cast(),
-            size_of::<u32>() as u32,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            (&raw const backdrop).cast(),
+            size_of::<i32>() as u32,
         );
-        rounded_hr == 0
+        let acrylic_active = if backdrop_hr == 0 {
+            true
+        } else {
+            try_legacy_acrylic(hwnd, dark)
+        };
+
+        SetWindowPos(
+            hwnd,
+            null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+
+        (rounded_hr == 0, acrylic_active)
     }
 }
 
-fn draw_rounded_rect_fill(hdc: Hdc, left: i32, top: i32, right: i32, bottom: i32, radius: i32, color: u32) {
-    unsafe {
-        let brush = CreateSolidBrush(color);
-        let null_pen = GetStockObject(NULL_PEN);
-        let old_brush = SelectObject(hdc, brush);
-        let old_pen = SelectObject(hdc, null_pen);
-        RoundRect(hdc, left, top, right, bottom, radius * 2, radius * 2);
-        SelectObject(hdc, old_pen);
-        SelectObject(hdc, old_brush);
-        DeleteObject(brush);
-    }
-}
-
-fn draw_text_in_rect(hdc: Hdc, font: Hfont, color: u32, text: &str, mut rect: Rect, flags: u32) {
-    if text.is_empty() || rect.right <= rect.left {
+#[allow(clippy::too_many_arguments)]
+fn draw_text_cleartype(
+    canvas: &mut [u32],
+    mask_dc: Hdc,
+    mask_pixels: &mut [u32],
+    width: i32,
+    height: i32,
+    font: Hfont,
+    color: Rgba,
+    text: &str,
+    rect: Rect,
+    flags: u32,
+) {
+    if text.is_empty() || color.a == 0 || width <= 0 || height <= 0 {
         return;
     }
+    let x0 = rect.left.clamp(0, width);
+    let y0 = rect.top.clamp(0, height);
+    let x1 = rect.right.clamp(0, width);
+    let y1 = rect.bottom.clamp(0, height);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+
+    // Polarity-matched ClearType mask: black text on white or white text on black.
+    let dark_text = (color.r as u32 + color.g as u32 + color.b as u32) < 384;
+    let bg_fill = if dark_text { 0x00FF_FFFF } else { 0x0000_0000 };
+    let fg_colorref = if dark_text { 0x0000_0000 } else { 0x00FF_FFFF };
+
+    let w = width as usize;
+    for y in y0..y1 {
+        let start = (y as usize) * w + (x0 as usize);
+        let end = (y as usize) * w + (x1 as usize);
+        mask_pixels[start..end].fill(bg_fill);
+    }
+
     let wide = to_wide(text);
     let len = wide.len().saturating_sub(1) as i32;
+    let mut draw_rect = rect;
     unsafe {
-        let old_font = SelectObject(hdc, font);
-        SetTextColor(hdc, color);
-        DrawTextW(hdc, wide.as_ptr(), len, &mut rect, flags);
-        SelectObject(hdc, old_font);
+        let old_font = SelectObject(mask_dc, font);
+        SetTextColor(mask_dc, fg_colorref);
+        DrawTextW(mask_dc, wide.as_ptr(), len, &mut draw_rect, flags);
+        SelectObject(mask_dc, old_font);
+        GdiFlush();
+    }
+
+    for y in y0..y1 {
+        let row_off = (y as usize) * w;
+        for x in x0..x1 {
+            let px = mask_pixels[row_off + (x as usize)];
+            let b = px & 0xFF;
+            let g = (px >> 8) & 0xFF;
+            let r = (px >> 16) & 0xFF;
+            let (cov_r, cov_g, cov_b) = if dark_text {
+                (255 - r, 255 - g, 255 - b)
+            } else {
+                (r, g, b)
+            };
+            if cov_r > 0 || cov_g > 0 || cov_b > 0 {
+                canvas[row_off + (x as usize)] =
+                    blend_cleartype_bgra(canvas[row_off + (x as usize)], color, cov_r, cov_g, cov_b);
+            }
+        }
     }
 }
 
@@ -647,52 +1023,66 @@ fn paint_popup(hwnd: Hwnd, state: &PopupState) {
     if hdc.is_null() {
         return;
     }
+    if state.width <= 0 || state.height <= 0 {
+        unsafe { EndPaint(hwnd, &ps) };
+        return;
+    }
 
-    let mem_dc = unsafe { CreateCompatibleDC(hdc) };
-    let mem_bmp = unsafe { CreateCompatibleBitmap(hdc, state.width, state.height) };
-    if mem_dc.is_null() || mem_bmp.is_null() {
+    let canvas_dc = unsafe { CreateCompatibleDC(hdc) };
+    let mask_dc = unsafe { CreateCompatibleDC(hdc) };
+    let canvas_dib = if !canvas_dc.is_null() {
+        create_dib_top_down(canvas_dc, state.width, state.height)
+    } else {
+        None
+    };
+    let mask_dib = if !mask_dc.is_null() {
+        create_dib_top_down(mask_dc, state.width, state.height)
+    } else {
+        None
+    };
+
+    let (Some((canvas_bmp, canvas_ptr)), Some((mask_bmp, mask_ptr))) = (canvas_dib, mask_dib)
+    else {
         unsafe {
-            if !mem_bmp.is_null() {
-                DeleteObject(mem_bmp);
+            if let Some((bmp, _)) = canvas_dib {
+                DeleteObject(bmp);
             }
-            if !mem_dc.is_null() {
-                DeleteDC(mem_dc);
+            if let Some((bmp, _)) = mask_dib {
+                DeleteObject(bmp);
+            }
+            if !mask_dc.is_null() {
+                DeleteDC(mask_dc);
+            }
+            if !canvas_dc.is_null() {
+                DeleteDC(canvas_dc);
             }
             EndPaint(hwnd, &ps);
         }
         return;
-    }
+    };
 
-    let old_bmp = unsafe { SelectObject(mem_dc, mem_bmp) };
-    unsafe { SetBkMode(mem_dc, TRANSPARENT_BK) };
+    let old_canvas_bmp = unsafe { SelectObject(canvas_dc, canvas_bmp) };
+    let old_mask_bmp = unsafe { SelectObject(mask_dc, mask_bmp) };
+    unsafe { SetBkMode(mask_dc, TRANSPARENT_BK) };
+
+    let len = (state.width as usize) * (state.height as usize);
+    let canvas = unsafe { std::slice::from_raw_parts_mut(canvas_ptr, len) };
+    let mask_pixels = unsafe { std::slice::from_raw_parts_mut(mask_ptr, len) };
+    mask_pixels.fill(0);
 
     let p = state.palette;
     let s = state.scale;
-    let full_rect = Rect {
-        left: 0,
-        top: 0,
-        right: state.width,
-        bottom: state.height,
-    };
-    unsafe {
-        let bg_brush = CreateSolidBrush(p.bg);
-        FillRect(mem_dc, &full_rect, bg_brush);
-        DeleteObject(bg_brush);
-    }
-
-    // Win10 fallback border when DWMWA_WINDOW_CORNER_PREFERENCE is unavailable.
-    if !state.dwm_rounded {
-        unsafe {
-            let border_brush = CreateSolidBrush(p.border);
-            let top = Rect { left: 0, top: 0, right: state.width, bottom: 1 };
-            let bottom = Rect { left: 0, top: state.height - 1, right: state.width, bottom: state.height };
-            let left = Rect { left: 0, top: 0, right: 1, bottom: state.height };
-            let right = Rect { left: state.width - 1, top: 0, right: state.width, bottom: state.height };
-            FillRect(mem_dc, &top, border_brush);
-            FillRect(mem_dc, &bottom, border_brush);
-            FillRect(mem_dc, &left, border_brush);
-            FillRect(mem_dc, &right, border_brush);
-            DeleteObject(border_brush);
+    if state.acrylic_active {
+        // Milky tint matches Windows 11 Quick Settings Acrylic density over blurred desktop.
+        canvas.fill(blend_premul_bgra(0, p.acrylic_tint));
+    } else {
+        canvas.fill(blend_premul_bgra(0, p.fallback_bg));
+        if !state.dwm_rounded {
+            let b = p.fallback_border;
+            fill_rect_blend(canvas, state.width, state.height, Rect { left: 0, top: 0, right: state.width, bottom: 1 }, b);
+            fill_rect_blend(canvas, state.width, state.height, Rect { left: 0, top: state.height - 1, right: state.width, bottom: state.height }, b);
+            fill_rect_blend(canvas, state.width, state.height, Rect { left: 0, top: 0, right: 1, bottom: state.height }, b);
+            fill_rect_blend(canvas, state.width, state.height, Rect { left: state.width - 1, top: 0, right: state.width, bottom: state.height }, b);
         }
     }
 
@@ -717,8 +1107,12 @@ fn paint_popup(hwnd: Hwnd, state: &PopupState) {
                     right: state.width - pad_x - text_inset,
                     bottom: row_bottom,
                 };
-                draw_text_in_rect(
-                    mem_dc,
+                draw_text_cleartype(
+                    canvas,
+                    mask_dc,
+                    mask_pixels,
+                    state.width,
+                    state.height,
                     header_font,
                     p.header_text,
                     title,
@@ -734,11 +1128,7 @@ fn paint_popup(hwnd: Hwnd, state: &PopupState) {
                     right: state.width - pad_x - scale_px(6, s),
                     bottom: mid_y + 1,
                 };
-                unsafe {
-                    let sep_brush = CreateSolidBrush(p.separator);
-                    FillRect(mem_dc, &sep_rect, sep_brush);
-                    DeleteObject(sep_brush);
-                }
+                fill_rect_blend(canvas, state.width, state.height, sep_rect, p.separator);
             }
             MenuEntry::Item {
                 label,
@@ -756,12 +1146,16 @@ fn paint_popup(hwnd: Hwnd, state: &PopupState) {
                         None
                     };
                     if let Some(color) = pill_color {
-                        draw_rounded_rect_fill(
-                            mem_dc,
-                            pad_x,
-                            row_top + 1,
-                            state.width - pad_x,
-                            row_bottom - 1,
+                        fill_rounded_rect_aa(
+                            canvas,
+                            state.width,
+                            state.height,
+                            Rect {
+                                left: pad_x,
+                                top: row_top + 1,
+                                right: state.width - pad_x,
+                                bottom: row_bottom - 1,
+                            },
                             pill_radius,
                             color,
                         );
@@ -773,7 +1167,7 @@ fn paint_popup(hwnd: Hwnd, state: &PopupState) {
 
                 if let Some(proto) = badge {
                     let (badge_bg, badge_fg) = p.badge_colors(*proto);
-                    let badge_w = scale_px(34, s);
+                    let badge_w = scale_px(36, s);
                     let badge_h = scale_px(20, s);
                     let badge_top = row_top + (row.height - badge_h) / 2;
                     let badge_rect = Rect {
@@ -782,17 +1176,20 @@ fn paint_popup(hwnd: Hwnd, state: &PopupState) {
                         right: left_x + badge_w,
                         bottom: badge_top + badge_h,
                     };
-                    draw_rounded_rect_fill(
-                        mem_dc,
-                        badge_rect.left,
-                        badge_rect.top,
-                        badge_rect.right,
-                        badge_rect.bottom,
+                    fill_rounded_rect_aa(
+                        canvas,
+                        state.width,
+                        state.height,
+                        badge_rect,
                         scale_px(4, s),
                         badge_bg,
                     );
-                    draw_text_in_rect(
-                        mem_dc,
+                    draw_text_cleartype(
+                        canvas,
+                        mask_dc,
+                        mask_pixels,
+                        state.width,
+                        state.height,
                         badge_font,
                         badge_fg,
                         proto.label(),
@@ -805,7 +1202,7 @@ fn paint_popup(hwnd: Hwnd, state: &PopupState) {
                 let mut label_right = right_limit;
                 if let Some(sub) = sublabel.as_deref() {
                     let max_sub_w = ((right_limit - left_x) * 42 / 100).max(scale_px(70, s));
-                    let measured = measure_text_width(mem_dc, sub_font, sub).min(max_sub_w);
+                    let measured = measure_text_width(mask_dc, sub_font, sub).min(max_sub_w);
                     let sub_left = (right_limit - measured).max(left_x + scale_px(40, s));
                     let sub_rect = Rect {
                         left: sub_left,
@@ -813,8 +1210,12 @@ fn paint_popup(hwnd: Hwnd, state: &PopupState) {
                         right: right_limit,
                         bottom: row_bottom,
                     };
-                    draw_text_in_rect(
-                        mem_dc,
+                    draw_text_cleartype(
+                        canvas,
+                        mask_dc,
+                        mask_pixels,
+                        state.width,
+                        state.height,
                         sub_font,
                         if *disabled { p.disabled_text } else { p.subtext },
                         sub,
@@ -830,8 +1231,12 @@ fn paint_popup(hwnd: Hwnd, state: &PopupState) {
                     right: label_right,
                     bottom: row_bottom,
                 };
-                draw_text_in_rect(
-                    mem_dc,
+                draw_text_cleartype(
+                    canvas,
+                    mask_dc,
+                    mask_pixels,
+                    state.width,
+                    state.height,
                     body_font,
                     if *disabled { p.disabled_text } else { p.text },
                     label,
@@ -843,15 +1248,19 @@ fn paint_popup(hwnd: Hwnd, state: &PopupState) {
     }
 
     unsafe {
-        BitBlt(hdc, 0, 0, state.width, state.height, mem_dc, 0, 0, SRCCOPY);
-        SelectObject(mem_dc, old_bmp);
+        GdiFlush();
+        BitBlt(hdc, 0, 0, state.width, state.height, canvas_dc, 0, 0, SRCCOPY);
+        SelectObject(mask_dc, old_mask_bmp);
+        SelectObject(canvas_dc, old_canvas_bmp);
         for f in [body_font, sub_font, header_font, badge_font] {
             if !f.is_null() {
                 DeleteObject(f);
             }
         }
-        DeleteObject(mem_bmp);
-        DeleteDC(mem_dc);
+        DeleteObject(mask_bmp);
+        DeleteObject(canvas_bmp);
+        DeleteDC(mask_dc);
+        DeleteDC(canvas_dc);
         EndPaint(hwnd, &ps);
     }
 }
@@ -892,6 +1301,13 @@ unsafe extern "system" fn popup_wnd_proc(
     let ptr = unsafe { state_ptr(hwnd) };
 
     match msg {
+        WM_NCCALCSIZE => {
+            if w_param != 0 {
+                return 0;
+            }
+            unsafe { DefWindowProcW(hwnd, msg, w_param, l_param) }
+        }
+        WM_NCHITTEST => HTCLIENT,
         WM_ERASEBKGND => 1,
         WM_PAINT => {
             if !ptr.is_null() {
@@ -1106,13 +1522,13 @@ pub(crate) fn show_popup(
     let title = to_wide("RDPCenter Tray Menu");
     let h_inst = unsafe { GetModuleHandleW(null()) };
 
-    // Use a parentless popup window so it stays interactive when owner_hwnd is hidden to tray.
+    // WS_THICKFRAME + WM_NCCALCSIZE gives DWM a managed composition frame for Desktop Acrylic.
     let popup_hwnd = unsafe {
         CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             class_name,
             title.as_ptr(),
-            WS_POPUP | WS_CLIPCHILDREN,
+            WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN,
             x,
             y,
             width,
@@ -1127,10 +1543,7 @@ pub(crate) fn show_popup(
         return;
     }
 
-    unsafe {
-        SetLayeredWindowAttributes(popup_hwnd, 0, 248, LWA_ALPHA);
-    }
-    let dwm_rounded = apply_dwm_styling(popup_hwnd, palette, dark);
+    let (dwm_rounded, acrylic_active) = apply_dwm_styling(popup_hwnd, dark);
 
     let state = Box::new(PopupState {
         owner_hwnd,
@@ -1144,6 +1557,7 @@ pub(crate) fn show_popup(
         pressed_idx: None,
         tracking_mouse: false,
         dwm_rounded,
+        acrylic_active,
         closing: false,
         on_action,
     });
@@ -1198,6 +1612,69 @@ mod tests {
             },
         ];
         build_rows(&entries, 1.0).0
+    }
+
+    #[test]
+    fn blend_premul_bgra_handles_transparent_opaque_and_composite() {
+        assert_eq!(blend_premul_bgra(0, rgba(0, 0, 0, 14)), 0x0E00_0000);
+        assert_eq!(blend_premul_bgra(0, rgba(20, 20, 20, 255)), 0xFF14_1414);
+        assert_eq!(blend_premul_bgra(0, rgba(255, 255, 255, 18)), 0x1212_1212);
+
+        let base = blend_premul_bgra(0, rgba(0, 0, 0, 128));
+        let over = blend_premul_bgra(base, rgba(255, 255, 255, 128));
+        let out_a = over >> 24;
+        assert!(out_a > 128 && out_a < 255);
+    }
+
+    #[test]
+    fn blend_cleartype_bgra_maintains_premultiplied_alpha_invariant() {
+        let tint = blend_premul_bgra(0, rgba(252, 252, 252, 196));
+        assert_eq!(blend_cleartype_bgra(tint, rgba(24, 24, 24, 255), 0, 0, 0), tint);
+        assert_eq!(
+            blend_cleartype_bgra(tint, rgba(24, 24, 24, 255), 255, 255, 255),
+            0xFF18_1818
+        );
+
+        for (dst, fg, covs) in [
+            (tint, rgba(24, 24, 24, 255), (220, 140, 60)),
+            (0u32, rgba(248, 248, 248, 255), (210, 110, 30)),
+            (
+                blend_premul_bgra(0, rgba(44, 44, 44, 190)),
+                rgba(248, 248, 248, 255),
+                (180, 90, 20),
+            ),
+        ] {
+            let out = blend_cleartype_bgra(dst, fg, covs.0, covs.1, covs.2);
+            let b = out & 0xFF;
+            let g = (out >> 8) & 0xFF;
+            let r = (out >> 16) & 0xFF;
+            let a = (out >> 24) & 0xFF;
+            assert!(a >= r && a >= g && a >= b);
+        }
+    }
+
+    #[test]
+    fn fill_rounded_rect_aa_paints_interior_and_leaves_corner_transparent() {
+        let w = 24;
+        let h = 24;
+        let mut pixels = vec![0u32; (w * h) as usize];
+        fill_rounded_rect_aa(
+            &mut pixels,
+            w,
+            h,
+            Rect {
+                left: 2,
+                top: 2,
+                right: 22,
+                bottom: 22,
+            },
+            6,
+            rgba(255, 255, 255, 200),
+        );
+        // Far outer corner inside bbox (2, 2) is outside radius 6 -> stays alpha=0.
+        assert_eq!(pixels[2 * (w as usize) + 2], 0);
+        // Center pixel (12, 12) is deep inside -> gets full src alpha 200.
+        assert_eq!(pixels[12 * (w as usize) + 12] >> 24, 200);
     }
 
     #[test]
